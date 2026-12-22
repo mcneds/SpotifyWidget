@@ -14,11 +14,6 @@ if not exist "requirements.txt" (
     goto :fail
 )
 
-if not exist "credentials.py" (
-    echo ERROR: credentials.py was not found beside setup.bat.
-    goto :fail
-)
-
 rem Find a usable Python installation only if the virtual environment
 rem does not already exist.
 if not exist "MediaWidget\Scripts\python.exe" (
@@ -49,45 +44,16 @@ if errorlevel 1 goto :pip_fail
 "MediaWidget\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto :pip_fail
 
-echo [3/3] Checking Spotify credentials...
-findstr /C:"client ID" "credentials.py" >nul 2>&1
-if not errorlevel 1 goto :credentials_missing
-findstr /C:"client Secret" "credentials.py" >nul 2>&1
-if not errorlevel 1 goto :credentials_missing
+echo [3/3] Creating the local shortcut...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0create_shortcut.ps1"
+if errorlevel 1 (
+    echo Could not create MediaWidget.lnk. You can still use MediaWidget.bat.
+    pause
+)
 
-echo.
-echo ========================================
-echo              Setup complete!
-echo ========================================
-echo.
-echo From now on, launch SpotifyWidget by double-clicking:
-echo.
-echo     MediaWidget.bat
-echo.
-echo On first launch, Spotify will open a browser window so you can
-echo authorize the app.
-echo.
-pause
-exit /b 0
-
-:credentials_missing
-echo.
-echo The Python environment is ready, but credentials.py still contains
-echo the distribution placeholder credentials.
-echo.
-echo A Spotify Developer app needs to be created and its Client ID and
-echo Client Secret copied into credentials.py.
-echo.
-echo Required redirect URI:
-echo     http://127.0.0.1:25566/callback
-echo.
-echo Opening credentials.py now...
-start "" notepad.exe "%~dp0credentials.py"
-echo.
-echo After saving your credentials, run setup.bat again to verify them.
-echo.
-pause
-exit /b 1
+echo Opening SpotifyWidget...
+call "%~dp0MediaWidget.bat"
+exit /b %errorlevel%
 
 :python_missing
 echo.

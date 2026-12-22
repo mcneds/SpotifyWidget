@@ -4,14 +4,16 @@ import time
 import threading
 from io import BytesIO
 from pathlib import Path
-import importlib.util
 
 import requests
 import spotipy
 from spotify_auth import RecoveringSpotifyOAuth
+from spotify_credentials import CredentialStore, REDIRECT_URI
+from spotify_setup import get_credentials
 
 from PyQt6.QtCore import (
     Qt,
+    QLockFile,
     QTimer,
     QSize,
     QRectF,
@@ -33,6 +35,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QMessageBox,
     QWidget,
     QVBoxLayout,
     QLabel,
@@ -52,29 +55,6 @@ except ImportError:
 # Paths
 # -----------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
-
-
-# -----------------------------------------------------------------------------
-# Credentials
-# -----------------------------------------------------------------------------
-local_credentials_path = BASE_DIR / "credentials.py"
-if not local_credentials_path.exists():
-    raise RuntimeError("Missing credentials.py beside main.py")
-
-spec = importlib.util.spec_from_file_location("local_credentials", local_credentials_path)
-local_credentials = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(local_credentials)
-
-CLIENT_ID = getattr(local_credentials, "CLIENT_ID", None)
-CLIENT_SECRET = getattr(local_credentials, "CLIENT_SECRET", None)
-REDIRECT_URI = getattr(
-    local_credentials,
-    "REDIRECT_URI",
-    "http://127.0.0.1:25566/callback",
-)
-
-if not CLIENT_ID or not CLIENT_SECRET:
-    raise RuntimeError("credentials.py must contain CLIENT_ID and CLIENT_SECRET")
 
 
 # -----------------------------------------------------------------------------
@@ -118,7 +98,7 @@ button_icon_size = 18
 # -----------------------------------------------------------------------------
 # Spotify auth/client
 # -----------------------------------------------------------------------------
-def make_spotify_client():
+def make_spotify_client(details):
     session = requests.Session()
 
     if USE_PX_PROXY:
@@ -133,8 +113,8 @@ def make_spotify_client():
             session.auth = HttpNegotiateAuth()
 
     auth_manager = RecoveringSpotifyOAuth(
-        client_id=CLIENT_ID,
-        client_secret=CLIENT_SECRET,
+        client_id=details.client_id,
+        client_secret=details.secret,
         redirect_uri=REDIRECT_URI,
         scope="user-read-playback-state,user-modify-playback-state,user-read-currently-playing",
         open_browser=True,
@@ -147,9 +127,6 @@ def make_spotify_client():
         requests_session=session,
         requests_timeout=15,
     )
-
-
-sp = make_spotify_client()
 
 
 # -----------------------------------------------------------------------------
@@ -252,8 +229,9 @@ class SpotifyWidget(QWidget):
     track_loaded = pyqtSignal(object, object, object)
     reauthorization_requested = pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, spotify):
         super().__init__()
+        self.spotify = spotify
 
         self.setWindowTitle("Spotify Widget")
         self.setWindowFlags(
@@ -455,7 +433,7 @@ class SpotifyWidget(QWidget):
         self.error_requested.connect(self.show_error)
         self.track_loaded.connect(self.apply_track_state)
         self.reauthorization_requested.connect(self.show_reauthorization_hint)
-        sp.auth_manager.on_reauthorization_required = self.reauthorization_requested.emit
+        self.spotify.auth_manager.on_reauthorization_required = self.reauthorization_requested.emit
 
         self.set_play_icon(False)
 
@@ -701,7 +679,7 @@ class SpotifyWidget(QWidget):
 
         def worker():
             try:
-                current_track = sp.current_playback()
+                current_track = self.spotify.current_playback()
                 image_bytes = None
 
                 if current_track and current_track.get("item"):
@@ -740,15 +718,12 @@ class SpotifyWidget(QWidget):
             message = str(error)
             lower_message = message.lower()
 
-            auth_like_error = (
-                "invalid_grant" in lower_message
-                or "invalid client" in lower_message
-                or "unauthorized" in lower_message
-                or "forbidden" in lower_message and "restriction" not in lower_message
-            )
-
-            if auth_like_error:
-                self.show_error("Spotify auth error", message)
+            if "invalid client" in lower_message or "invalid_client" in lower_message:
+                self.show_error("Invalid app credentials", "Run Manage Spotify.bat")
+            elif "invalid_grant" in lower_message or "unauthorized" in lower_message:
+                self.show_error("Spotify auth error", "Sign in via Manage Spotify.bat")
+            elif "forbidden" in lower_message and "restriction" not in lower_message:
+                self.show_error("Spotify denied access", "Check app permissions")
             else:
                 self.show_soft_error("Spotify connection issue", message)
 
@@ -800,7 +775,7 @@ class SpotifyWidget(QWidget):
         self.set_play_icon(requested_play_state)
 
         def task():
-            playback = sp.current_playback()
+            playback = self.spotify.current_playback()
             actual_is_playing = bool((playback or {}).get("is_playing"))
             device = (playback or {}).get("device") or {}
             device_id = device.get("id") or self.active_device_id
@@ -810,21 +785,21 @@ class SpotifyWidget(QWidget):
             # still reports the phone as playing for a moment.
             if actual_is_playing:
                 try:
-                    sp.pause_playback()
+                    self.spotify.pause_playback()
                 except Exception as first_exc:
                     # Some devices behave differently with/without device_id.
                     # Try the explicit device once, then let the caller log it.
                     if device_id:
                         print("Pause without device_id failed, trying active device_id")
                         print(str(first_exc))
-                        sp.pause_playback(device_id=device_id)
+                        self.spotify.pause_playback(device_id=device_id)
                     else:
                         raise
             else:
                 if device_id:
-                    sp.start_playback(device_id=device_id)
+                    self.spotify.start_playback(device_id=device_id)
                 else:
-                    sp.start_playback()
+                    self.spotify.start_playback()
 
         self.run_background(task, refresh_after=True, fatal_errors=False)
 
@@ -834,9 +809,9 @@ class SpotifyWidget(QWidget):
 
         self.set_hint("Skipping...", "Next track")
         if self.active_device_id:
-            self.run_background(lambda: sp.next_track(device_id=self.active_device_id), refresh_after=True, fatal_errors=False)
+            self.run_background(lambda: self.spotify.next_track(device_id=self.active_device_id), refresh_after=True, fatal_errors=False)
         else:
-            self.run_background(lambda: sp.next_track(), refresh_after=True, fatal_errors=False)
+            self.run_background(lambda: self.spotify.next_track(), refresh_after=True, fatal_errors=False)
 
     def previous_song(self):
         if self.auth_failed:
@@ -844,9 +819,9 @@ class SpotifyWidget(QWidget):
 
         self.set_hint("Skipping...", "Previous track")
         if self.active_device_id:
-            self.run_background(lambda: sp.previous_track(device_id=self.active_device_id), refresh_after=True, fatal_errors=False)
+            self.run_background(lambda: self.spotify.previous_track(device_id=self.active_device_id), refresh_after=True, fatal_errors=False)
         else:
-            self.run_background(lambda: sp.previous_track(), refresh_after=True, fatal_errors=False)
+            self.run_background(lambda: self.spotify.previous_track(), refresh_after=True, fatal_errors=False)
 
     # -------------------------------------------------------------------------
     # Key handling
@@ -865,9 +840,28 @@ class SpotifyWidget(QWidget):
         super().keyPressEvent(event)
 
 
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
-    widget = SpotifyWidget()
+    app.setWindowIcon(QIcon(str(BASE_DIR / "MediaWidget.ico")))
+    # Prevent an older widget from restoring a stale token during a reset.
+    lock = QLockFile(str(BASE_DIR / ".spotify_widget.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock():
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            reason = "Close the running widget or setup window before starting another copy."
+        else:
+            reason = "Cannot create the lock file. Check write access to the install folder."
+        QMessageBox.warning(None, "Spotify Widget", reason)
+        return 1
+
+    details = get_credentials(CredentialStore(BASE_DIR), manage="--settings" in sys.argv)
+    if details is None:
+        return 0
+    widget = SpotifyWidget(make_spotify_client(details))
     widget.move(300, 300)
     widget.show()
-    sys.exit(app.exec())
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

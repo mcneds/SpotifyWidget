@@ -3,3 +3,4 @@ requests
 spotipy
 px-proxy
 requests-negotiate-sspi
+pywin32

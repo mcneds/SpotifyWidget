@@ -15,7 +15,8 @@ SpotifyWidget shows the currently playing track and album art and provides previ
 - Spotify OAuth login with a local callback
 - Refreshes playback state automatically
 - Remembers Spotify authentication in a local `.spotify_cache` file
-- One-click Windows setup
+- First-run setup and credential management with Windows Credential Manager
+- A local shortcut generated for the installation folder
 - Automatic Windows/system proxy detection through Px
 - Optional per-machine proxy overrides without editing tracked source files
 
@@ -41,7 +42,7 @@ or download and extract the repository ZIP from GitHub.
 
 ### 2. Create a Spotify application
 
-1. Open the Spotify Developer Dashboard.
+1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
 2. Create an application.
 3. Copy its **Client ID** and **Client Secret**.
 4. Add this redirect URI to the application's allowed redirect URIs:
@@ -50,42 +51,29 @@ or download and extract the repository ZIP from GitHub.
 http://127.0.0.1:25566/callback
 ```
 
-### 3. Fill in `credentials.py`
+### 3. Run `setup.bat`
 
-Replace the placeholder values:
+Double-click `setup.bat` in a writable folder. It creates or updates the `MediaWidget` Python environment, installs dependencies, creates `MediaWidget.lnk` in that folder and opens the widget. If shortcut creation fails, use `MediaWidget.bat` directly.
 
-```python
-CLIENT_ID = "your client ID"
-CLIENT_SECRET = "your client secret"
-REDIRECT_URI = "http://127.0.0.1:25566/callback"
-```
+### 4. Connect Spotify
 
-Do not commit your real credentials to a public repository.
+Enter the Client ID and Client Secret in **Connect Spotify Widget**, then choose **Save and connect**. Approve Spotify access in your browser. Closing setup before saving cancels launch.
 
-### 4. Double-click `setup.bat` once
+Use `MediaWidget.lnk` or `MediaWidget.bat` next time. The launcher starts Px if necessary. Each Windows user and installation path has its own app credentials. Rerun setup after moving or reinstalling the widget.
 
-`setup.bat` will automatically:
+## Change or reset credentials
 
-- Find Python 3.
-- Create the `MediaWidget` virtual environment if it does not already exist.
-- Upgrade pip.
-- Install/update all packages from `requirements.txt`.
-- Check whether `credentials.py` still contains the distribution placeholders.
-- Open `credentials.py` in Notepad if credentials still need to be entered.
+Close the widget with **Esc** or **Ctrl+Q**. Open `Manage Spotify.bat`.
 
-The setup script is safe to run again later if dependencies change.
+- **Save and connect** replaces the app details, clears the local Spotify session and starts browser authorization. The saved secret is never prefilled.
+- **Reset** asks for confirmation before deleting this installation's Windows credential and `.spotify_cache`. Close the dialog to stay signed out, or enter new details.
+- App credentials live in Windows Credential Manager. Spotify's OAuth tokens remain in the ignored `.spotify_cache` file. Keep the installation folder private. Reset does not revoke access at Spotify or remove legacy files.
 
-### 5. Double-click `MediaWidget.bat` to launch
+### Upgrading from `credentials.py`
 
-After setup, normal use is simply:
+If you edited the tracked `credentials.py`, keep a private backup outside the repo before updating. Git may ask you to restore the old template before it can apply the deletion. Do not commit or stash secrets.
 
-```text
-MediaWidget.bat
-```
-
-The launcher starts the required local proxy helper when necessary and then launches the widget without leaving a console window open.
-
-On first launch, Spotify authentication opens in your browser. After authorization, Spotify redirects back to the local callback address and the token is cached locally.
+To import, place your old file beside `main.py` after updating. Click **Fill from credentials.py**, then **Save and connect**. Import reads literal string assignments only and never executes the file. If you used a custom callback, register the URI shown in setup and enter the details manually. Remove plaintext copies once you have verified sign-in. Reset never imports them automatically.
 
 ## Automatic proxy behavior
 
@@ -173,7 +161,11 @@ The widget polls Spotify approximately every five seconds to refresh the current
 
 ```text
 main.py                         Main PyQt6 widget and Spotify integration
-credentials.py                  Spotify application credentials/configuration
+spotify_setup.py                First-run and settings dialog
+spotify_credentials.py          Credential Manager and legacy import
+spotify_auth.py                 Refresh-token recovery
+Manage Spotify.bat              Change or reset app credentials
+create_shortcut.ps1             Generate the local Windows shortcut
 setup.bat                       One-time Windows environment/dependency setup
 run_mediawidget.ps1             Windows launcher and automatic Px setup
 MediaWidget.bat                 Normal hidden launcher
@@ -183,10 +175,9 @@ MediaWidget.ico                 Application icon
 play.svg                        Play icon
 skip-backward.svg               Previous-track icon
 skip-forward.svg                Next-track icon
-MediaWidget.lnk                 Windows shortcut
 ```
 
-Locally generated files such as the `MediaWidget/` virtual environment, `.spotify_cache`, `__pycache__`, and `mediawidget_config.ps1` are ignored by Git.
+Locally generated files such as `MediaWidget.lnk`, the `MediaWidget/` virtual environment, `.spotify_cache`, `__pycache__`, and `mediawidget_config.ps1` are ignored by Git.
 
 ## Troubleshooting
 
@@ -200,9 +191,12 @@ If a cached Spotify refresh token expires or is revoked, the widget automaticall
 
 For other authentication errors, check that:
 
-- `CLIENT_ID` and `CLIENT_SECRET` are correct.
+- The app details are correct. Use `Manage Spotify.bat` to replace them.
 - `http://127.0.0.1:25566/callback` is registered as a redirect URI for your Spotify application.
-- The values in `credentials.py` do not still contain the placeholder text.
+
+### Setup cannot save credentials
+
+Check that your Windows account can use Credential Manager and write to the installation folder. The error identifies the failed step and, where available, the Windows error code. If a saved entry is unreadable, use **Reset** in `Manage Spotify.bat` and enter the details again.
 
 ### Widget says `Nothing playing`
 
@@ -233,6 +227,16 @@ setup.bat
 ```
 
 It creates the expected virtual environment and installs the project dependencies.
+
+## Tests
+
+After setup, run this command from the install folder in PowerShell. The default suite uses mocked credentials and requires no Spotify account.
+
+```powershell
+.\MediaWidget\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Set `$env:SPOTIFY_WIDGET_TEST_VAULT = "1"` to include the Windows integration test. It saves, verifies and removes dummy values under a unique temporary path.
 
 ## Notes
 
