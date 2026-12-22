@@ -56,6 +56,9 @@ class PlayerTests(unittest.TestCase):
             self.assertEqual(loop.state(), QAbstractAnimation.State.Stopped)
             self.assertEqual(label.offset, 0)
 
+    def test_system_close_quits_the_tool_window(self):
+        self.assertTrue(self.widget.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
+
     def test_collapse_preserves_controls(self):
         w = self.widget
         w.collapse_button.click()

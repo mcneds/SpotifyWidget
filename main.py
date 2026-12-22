@@ -168,6 +168,8 @@ class SpotifyWidget(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        # A Qt.Tool window otherwise stays alive after a system close request.
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
         self.setFixedSize(widget_width, widget_height)
         self.setObjectName("root")
 
