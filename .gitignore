@@ -3,3 +3,6 @@ __pycache__/
 .spotify_cache
 mediawidget_config.ps1
 MediaWidget/
+credentials.py
+MediaWidget.lnk
+.spotify_widget.lock

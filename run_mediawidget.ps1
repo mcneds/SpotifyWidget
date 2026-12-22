@@ -1,3 +1,5 @@
+param([switch]$Settings)
+
 $ErrorActionPreference = "Stop"
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -152,10 +154,16 @@ if (-not $pxReady) {
     exit 1
 }
 
-Start-Process `
-    -FilePath $PythonExe `
-    -ArgumentList "`"$MainPy`"" `
-    -WorkingDirectory $ProjectDir `
-    -WindowStyle Hidden
+$widgetArgs = @('"' + $MainPy + '"')
+if ($Settings) {
+    $widgetArgs += "--settings"
+}
+try {
+    Start-Process -FilePath $PythonExe -ArgumentList $widgetArgs -WorkingDirectory $ProjectDir -WindowStyle Hidden
+}
+catch {
+    Show-LauncherError "Could not start the widget. Run setup.bat to repair the installation."
+    exit 1
+}
 
 exit 0
