@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 if sys.platform != "win32":
     raise unittest.SkipTest("Windows Credential Manager requires Windows")
@@ -50,6 +50,7 @@ class SetupTests(unittest.TestCase):
     def test_first_launch_opens_widget_after_save(self):
         # Run both Qt event loops with a mock Spotify client and no network.
         spotify = Mock()
+        spotify.auth_manager.cache_handler.get_cached_token.return_value = None
         observed = []
 
         def fill():
@@ -75,7 +76,7 @@ class SetupTests(unittest.TestCase):
             QTimer.singleShot(250, check_window)
             self.assertEqual(main.main(), 0)
         save.assert_called_once_with(self.details)
-        create.assert_called_once_with(self.details)
+        self.assertEqual(create.call_args_list, [call(self.details), call(self.details, library=True)])
         self.assertEqual(observed, [spotify])
 
     def test_dialog_requires_both_values_and_verifies_save(self):
@@ -133,6 +134,10 @@ class SetupTests(unittest.TestCase):
 
     def test_reset_requires_confirmation_and_only_clears_this_install(self):
         self.store.cache.write_text("old session")
+        playlists = self.root / ".spotify_playlists.json"
+        playlists.write_text("{}")
+        index = self.root / ".spotify_track_index.json"
+        index.write_text("{}")
         dialog = SetupDialog(self.store, self.details)
         with patch.object(win32cred, "CredDelete", side_effect=self.missing) as delete, \
              patch.object(QMessageBox, "question", side_effect=[
@@ -144,6 +149,8 @@ class SetupTests(unittest.TestCase):
             dialog.reset()
             delete.assert_called_once_with(self.store.target, win32cred.CRED_TYPE_GENERIC, 0)
         self.assertFalse(self.store.cache.exists())
+        self.assertFalse(playlists.exists())
+        self.assertFalse(index.exists())
         self.assertFalse(dialog.client_id.text())
         self.assertNotEqual(self.store.target, CredentialStore(self.root / "other").target)
 

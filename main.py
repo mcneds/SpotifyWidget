@@ -1,7 +1,8 @@
 import os
 import sys
-import time
 import threading
+from collections import deque
+from time import monotonic
 from io import BytesIO
 from pathlib import Path
 
@@ -10,6 +11,9 @@ import spotipy
 from spotify_auth import RecoveringSpotifyOAuth
 from spotify_credentials import CredentialStore, REDIRECT_URI
 from spotify_setup import get_credentials
+from player_controls import IconButton, ScrollingText, SaveButton
+from playlists import CACHE_FILE, PLAYLIST_SCOPES
+from playlist_picker import PlaylistPicker
 
 from PyQt6.QtCore import (
     Qt,
@@ -21,13 +25,14 @@ from PyQt6.QtCore import (
     QPoint,
     QEvent,
     pyqtSignal,
+    QAbstractAnimation,
+    QVariantAnimation,
     QPropertyAnimation,
     QEasingCurve,
 )
 from PyQt6.QtGui import (
     QIcon,
     QPixmap,
-    QFontMetrics,
     QPainter,
     QColor,
     QCursor,
@@ -41,7 +46,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QPushButton,
     QHBoxLayout,
-    QSizePolicy,
+    QToolTip,
 )
 from PyQt6.QtSvg import QSvgRenderer
 
@@ -98,7 +103,10 @@ button_icon_size = 18
 # -----------------------------------------------------------------------------
 # Spotify auth/client
 # -----------------------------------------------------------------------------
-def make_spotify_client(details):
+LIBRARY_SCOPES = {"user-library-read", "user-library-modify"}
+
+
+def make_spotify_client(details, *, library=False, playlists=False):
     session = requests.Session()
 
     if USE_PX_PROXY:
@@ -112,11 +120,16 @@ def make_spotify_client(details):
         if HttpNegotiateAuth is not None:
             session.auth = HttpNegotiateAuth()
 
+    scopes = ["user-read-playback-state", "user-modify-playback-state", "user-read-currently-playing"]
+    if library or playlists:
+        scopes.extend(sorted(LIBRARY_SCOPES))
+    if playlists:
+        scopes.extend(sorted(PLAYLIST_SCOPES))
     auth_manager = RecoveringSpotifyOAuth(
         client_id=details.client_id,
         client_secret=details.secret,
         redirect_uri=REDIRECT_URI,
-        scope="user-read-playback-state,user-modify-playback-state,user-read-currently-playing",
+        scope=scopes,
         open_browser=True,
         cache_path=str(BASE_DIR / ".spotify_cache"),
         requests_session=session,
@@ -126,112 +139,40 @@ def make_spotify_client(details):
         auth_manager=auth_manager,
         requests_session=session,
         requests_timeout=15,
+        # An automatic retry after an ambiguous playlist POST could double-add.
+        **({"retries": 0, "status_retries": 0} if playlists else {}),
     )
 
 
 # -----------------------------------------------------------------------------
 # Helper widgets
 # -----------------------------------------------------------------------------
-class ElidedLabel(QLabel):
-    def __init__(self, text="", parent=None):
-        super().__init__(text, parent)
-        self.full_text = text
-        self.setWordWrap(False)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def setText(self, text):
-        self.full_text = text or ""
-        self.update_elided_text()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.update_elided_text()
-
-    def update_elided_text(self):
-        metrics = QFontMetrics(self.font())
-        usable_width = max(10, self.width() - 14)
-        QLabel.setText(
-            self,
-            metrics.elidedText(
-                self.full_text,
-                Qt.TextElideMode.ElideRight,
-                usable_width,
-            ),
-        )
+def library_authorized(client):
+    token = client.auth_manager.cache_handler.get_cached_token() or {}
+    return LIBRARY_SCOPES.issubset((token.get("scope") or "").split())
 
 
-class CloseCircleButton(QPushButton):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(22, 22)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Close")
-        self.setFlat(True)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-    def enterEvent(self, event):
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self.update()
-        super().leaveEvent(event)
-
-    def mousePressEvent(self, event):
-        super().mousePressEvent(event)
-        self.update()
-
-    def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        self.update()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        rect = self.rect().adjusted(0, 0, -1, -1)
-
-        if self.isDown():
-            bg = QColor(255, 40, 40, 225)
-            fg = QColor(255, 255, 255)
-        elif self.underMouse():
-            bg = QColor(255, 80, 80, 185)
-            fg = QColor(255, 255, 255)
-        else:
-            bg = QColor(255, 255, 255, 22)
-            fg = QColor(255, 255, 255, 220)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(bg)
-        painter.drawEllipse(rect)
-
-        pen = QPen(fg)
-        pen.setWidth(2)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-
-        cx = self.width() / 2.0
-        cy = self.height() / 2.0
-        r = 4.0
-
-        painter.drawLine(int(cx - r), int(cy - r), int(cx + r), int(cy + r))
-        painter.drawLine(int(cx + r), int(cy - r), int(cx - r), int(cy + r))
-        painter.end()
-
-
-# -----------------------------------------------------------------------------
-# Main widget
-# -----------------------------------------------------------------------------
 class SpotifyWidget(QWidget):
     refresh_requested = pyqtSignal()
     error_requested = pyqtSignal(str, str)
-    track_loaded = pyqtSignal(object, object, object)
+    track_loaded = pyqtSignal(object, object, object, float)
+    play_command_finished = pyqtSignal(bool)
     reauthorization_requested = pyqtSignal()
+    library_result = pyqtSignal(int, bool, object)
 
-    def __init__(self, spotify):
+    def __init__(self, spotify, library=None, library_ready=False, playlist_factory=None):
         super().__init__()
         self.spotify = spotify
+        self.library = library if library is not None else spotify
+        self.library_ready = library_ready
+        self.playlist_factory = playlist_factory
+        self.picker = None
+        self.track_id = None
+        self.pending_track_id = None
+        self.saved = False
+        self.library_request = 0
+        self.library_result.connect(self.apply_library_result)
+        self.compact = False
 
         self.setWindowTitle("Spotify Widget")
         self.setWindowFlags(
@@ -240,6 +181,8 @@ class SpotifyWidget(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        # A Qt.Tool window otherwise stays alive after a system close request.
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
         self.setFixedSize(widget_width, widget_height)
         self.setObjectName("root")
 
@@ -256,14 +199,15 @@ class SpotifyWidget(QWidget):
                 background: transparent;
             }
 
-            QWidget#grabArea {
-                background: transparent;
+            QWidget#grabArea, QWidget#titleRow, QWidget#artistRow {
+                background-color: rgba(0, 0, 0, 145);
+                border-radius: 8px;
                 border: none;
             }
 
             QWidget#grabVisual {
                 background-color: rgba(255, 255, 255, 120);
-                border-radius: 999px;
+                border-radius: 3px;
             }
 
             QWidget#grabVisual[hovered="true"] {
@@ -299,35 +243,30 @@ class SpotifyWidget(QWidget):
 
         self.auth_failed = False
         self.is_playing = False
+        self.play_commands = deque()
+        self.play_sync_after = 0.0
+        self.play_command_finished.connect(self.finish_play_command)
         self.loading = False
         self.active_device_id = None
         self.current_artist_text = "Starting..."
 
-        root = QVBoxLayout()
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(5)
-        root.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.setLayout(root)
-
-        # ---------------------------------------------------------------------
-        # Header row: centered grab bar + top-right close button.
-        # ---------------------------------------------------------------------
-        self.grab_area = QWidget()
+        # Keep the body at its full dimensions so the window clips it smoothly
+        # instead of squeezing the rows together while collapsing.
+        row_width = widget_width - 28
+        self.grab_area = QWidget(self)
         self.grab_area.setObjectName("grabArea")
-        self.grab_area.setFixedHeight(24)
+        self.grab_area.setGeometry(14, 8, row_width, 26)
         self.grab_area.setCursor(Qt.CursorShape.ArrowCursor)
         self.grab_area.installEventFilter(self)
 
         grab_row = QHBoxLayout()
-        grab_row.setContentsMargins(0, 0, 0, 0)
+        grab_row.setContentsMargins(2, 0, 2, 0)
         grab_row.setSpacing(0)
         self.grab_area.setLayout(grab_row)
 
-        self.left_header_spacer = QWidget()
-        self.left_header_spacer.setFixedSize(22, 22)
-        self.left_header_spacer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        grab_row.addWidget(self.left_header_spacer)
-
+        self.collapse_button = IconButton("up", "Collapse widget")
+        self.collapse_button.clicked.connect(self.toggle_compact)
+        grab_row.addWidget(self.collapse_button)
         grab_row.addStretch(1)
 
         self.grab_visual = QWidget()
@@ -344,11 +283,22 @@ class SpotifyWidget(QWidget):
 
         grab_row.addStretch(1)
 
-        self.close_button = CloseCircleButton()
+        self.close_button = IconButton("close", "Close")
         self.close_button.clicked.connect(QApplication.instance().quit)
         grab_row.addWidget(self.close_button, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        root.addWidget(self.grab_area)
+        self.body = QWidget(self)
+        self.body.setGeometry(14, 39, row_width, widget_height - 39)
+        root = QVBoxLayout(self.body)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(5)
+        root.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.fold = QVariantAnimation(self)
+        self.fold.setStartValue(0.0)
+        self.fold.setEndValue(2.0)
+        self.fold.setDuration(340)
+        self.fold.valueChanged.connect(self.apply_fold)
 
         # ---------------------------------------------------------------------
         # Album art
@@ -364,40 +314,35 @@ class SpotifyWidget(QWidget):
         # ---------------------------------------------------------------------
         # Song / artist labels
         # ---------------------------------------------------------------------
-        self.song_title_label = ElidedLabel("Spotify Widget")
-        self.song_title_label.setFixedHeight(32)
-        self.song_title_label.setMinimumWidth(widget_width - 56)
-        self.song_title_label.setStyleSheet(
-            """
-            font-size: 15px;
-            font-weight: 700;
-            color: white;
-            background-color: rgba(0, 0, 0, 115);
-            border-radius: 7px;
-            padding: 2px 9px;
-            """
-        )
-        root.addWidget(self.song_title_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.title_row = QWidget()
+        self.title_row.setObjectName("titleRow")
+        self.title_row.setFixedSize(row_width, 32)
+        title_layout = QHBoxLayout(self.title_row)
+        title_layout.setContentsMargins(10, 0, 5, 0)
+        title_layout.setSpacing(6)
+        self.song_title_label = ScrollingText("Spotify Widget", title=True)
+        title_layout.addWidget(self.song_title_label, 1)
+        self.like_button = SaveButton()
+        self.like_button.playlists_requested.connect(self.open_playlists)
+        self.like_button.clicked.connect(lambda: self.request_library(toggle=True))
+        self.update_like_button()
+        title_layout.addWidget(self.like_button)
+        root.addWidget(self.title_row, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self.artist_label = ElidedLabel("Starting...")
-        self.artist_label.setFixedHeight(28)
-        self.artist_label.setMinimumWidth(widget_width - 56)
-        self.artist_label.setStyleSheet(
-            """
-            font-size: 12px;
-            color: rgba(255, 255, 255, 230);
-            background-color: rgba(0, 0, 0, 100);
-            border-radius: 6px;
-            padding: 2px 9px;
-            """
-        )
-        root.addWidget(self.artist_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.artist_row = QWidget()
+        self.artist_row.setObjectName("artistRow")
+        self.artist_row.setFixedSize(row_width, 28)
+        artist_layout = QHBoxLayout(self.artist_row)
+        artist_layout.setContentsMargins(9, 0, 9, 0)
+        self.artist_label = ScrollingText("Starting...")
+        artist_layout.addWidget(self.artist_label)
+        root.addWidget(self.artist_row, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # ---------------------------------------------------------------------
         # Transport buttons
         # ---------------------------------------------------------------------
         button_layout = QHBoxLayout()
-        button_layout.setContentsMargins(4, 6, 4, 0)
+        button_layout.setContentsMargins(0, 4, 0, 0)
         button_layout.setSpacing(8)
 
         self.prev_button = self.make_button("skip-backward.svg", fallback_text="⏮")
@@ -527,10 +472,130 @@ class SpotifyWidget(QWidget):
     # -------------------------------------------------------------------------
     # UI state
     # -------------------------------------------------------------------------
+    def open_playlists(self):
+        if not self.track_id or self.pending_track_id or not self.playlist_factory:
+            return
+        if self.picker is None:
+            self.picker = PlaylistPicker(self, self.playlist_factory(), BASE_DIR / CACHE_FILE)
+        self.picker.open_for(self.track_id, self.song_title_label.full_text, self.like_button)
+
+    def toggle_compact(self):
+        if self.picker:
+            self.picker.hide()
+        self.compact = not self.compact
+        QToolTip.hideText()
+        self.collapse_button.set_icon(
+            "down" if self.compact else "up",
+            "Expand widget" if self.compact else "Collapse widget",
+        )
+        self.fold.setDirection(
+            QAbstractAnimation.Direction.Forward if self.compact
+            else QAbstractAnimation.Direction.Backward
+        )
+        # Reverse in place if the arrow is clicked during the transition.
+        if self.fold.state() != QAbstractAnimation.State.Running:
+            self.fold.start()
+
+    def apply_fold(self, progress):
+        def ease(t):
+            return t * t * (3 - 2 * t)
+
+        vertical = ease(min(progress, 1.0))
+        horizontal = ease(max(progress - 1.0, 0.0))
+        header_height = self.grab_area.height()
+        width = round(widget_width + (108 - widget_width) * horizontal)
+        height = round(widget_height + (header_height - widget_height) * vertical)
+        left = round(14 * (1 - horizontal))
+        top = round(8 * (1 - vertical))
+        self.body.setVisible(height > self.body.y())
+        self.grab_animation.stop()
+        self.grab_visual.setFixedWidth(round(54 - 14 * horizontal))
+        self.grab_area.setGeometry(left, top, width - 2 * left, header_height)
+        self.setFixedSize(width, height)
+
+    def set_track(self, track):
+        track_id = None
+        if track and track.get("type") == "track" and not track.get("is_local"):
+            track_id = track.get("id")
+        if self.track_id == track_id:
+            return
+        self.track_id = track_id
+        self.library_request += 1
+        self.saved = False
+        self.update_like_button()
+        if track_id and self.library_ready and not self.pending_track_id:
+            self.request_library(toggle=False)
+
+    def update_like_button(self):
+        if self.pending_track_id:
+            icon, tip = "busy", "Updating Liked Songs or waiting for Spotify authorization"
+        elif not self.track_id:
+            icon, tip = "plus", "Play a Spotify track to add it to Liked Songs"
+        elif self.saved:
+            icon, tip = "saved", "Remove from Liked Songs"
+        else:
+            icon, tip = "plus", "Add to Liked Songs"
+            if not self.library_ready:
+                tip += " (authorize in your browser)"
+        self.like_button.set_icon(icon, tip)
+        self.like_button.setEnabled(bool(self.track_id and not self.pending_track_id))
+
+    def request_library(self, *, toggle):
+        # Capture both the song and the intended change before starting the worker.
+        track_id = self.track_id
+        if not track_id or self.pending_track_id:
+            return
+        self.library_request += 1
+        request = self.library_request
+        if toggle:
+            self.pending_track_id = track_id
+            self.update_like_button()
+        target_saved = not self.saved
+
+        def worker():
+            try:
+                if toggle:
+                    if target_saved:
+                        self.library.current_user_saved_tracks_add([track_id])
+                    else:
+                        self.library.current_user_saved_tracks_delete([track_id])
+                    result = target_saved
+                else:
+                    result = self.spotify.current_user_saved_tracks_contains([track_id])[0]
+            except Exception:
+                result = None
+            self.library_result.emit(request, toggle, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def apply_library_result(self, request, toggle, result):
+        if toggle:
+            self.pending_track_id = None
+            if result is not None:
+                self.library_ready = True
+        if request != self.library_request:
+            # A new track arrived. Never apply an old checkmark to it.
+            if toggle:
+                self.update_like_button()
+                if self.library_ready and self.track_id:
+                    self.request_library(toggle=False)
+            return
+        if result is not None:
+            self.saved = result
+        self.update_like_button()
+        if toggle and result is None:
+            action = "remove from" if self.saved else "add to"
+            QToolTip.showText(
+                self.like_button.mapToGlobal(self.like_button.rect().bottomLeft()),
+                f"Could not {action} Liked Songs. Check Spotify access and try again.",
+                self.like_button,
+            )
+
     def show_reauthorization_hint(self):
         self.set_hint("Spotify login required", "Authorize in your browser")
 
     def show_error(self, title, message):
+        self.set_track(None)
         self.auth_failed = True
         self.loading = False
         self.timer.stop()
@@ -556,6 +621,7 @@ class SpotifyWidget(QWidget):
             self.artist_label.setText(message[:80])
 
     def set_hint(self, title, subtitle=""):
+        self.set_track(None)
         self.song_title_label.setText(title)
         self.artist_label.setText(subtitle)
 
@@ -569,6 +635,8 @@ class SpotifyWidget(QWidget):
         self.grab_visual.style().polish(self.grab_visual)
         self.grab_visual.update()
 
+        if self.compact or self.fold.state() == QAbstractAnimation.State.Running:
+            return
         target_width = 78 if pressed else 68 if hovered else 54
         current_width = self.grab_visual.minimumWidth()
 
@@ -676,6 +744,7 @@ class SpotifyWidget(QWidget):
             return
 
         self.loading = True
+        requested_at = monotonic()
 
         def worker():
             try:
@@ -684,7 +753,7 @@ class SpotifyWidget(QWidget):
 
                 if current_track and current_track.get("item"):
                     track = current_track["item"]
-                    images = track.get("album", {}).get("images", [])
+                    images = (track.get("album") or {}).get("images", [])
                     album_art_url = images[0].get("url") if images else None
 
                     if album_art_url:
@@ -704,14 +773,14 @@ class SpotifyWidget(QWidget):
                             print(str(image_exc))
                             image_bytes = None
 
-                self.track_loaded.emit(current_track, image_bytes, None)
+                self.track_loaded.emit(current_track, image_bytes, None, requested_at)
 
             except Exception as exc:
-                self.track_loaded.emit(None, None, exc)
+                self.track_loaded.emit(None, None, exc, requested_at)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def apply_track_state(self, current_track, image_bytes, error):
+    def apply_track_state(self, current_track, image_bytes, error, requested_at=None):
         self.loading = False
 
         if error is not None:
@@ -729,7 +798,15 @@ class SpotifyWidget(QWidget):
 
             return
 
+        # A poll can start before a click and return much later with album art.
+        # Only polls started after the last command settled can change the icon.
+        if requested_at is None:
+            requested_at = monotonic()
+        sync_playback = not self.play_commands and requested_at >= self.play_sync_after
         if not current_track or not current_track.get("item"):
+            if not sync_playback:
+                return
+            self.set_track(None)
             self.song_title_label.setText("Nothing playing")
             self.current_artist_text = "Start Spotify on your phone"
             self.artist_label.setText(self.current_artist_text)
@@ -739,6 +816,7 @@ class SpotifyWidget(QWidget):
             return
 
         track = current_track["item"]
+        self.set_track(track)
         self.song_title_label.setText(track.get("name", "Unknown track"))
 
         self.current_artist_text = ", ".join(
@@ -747,7 +825,8 @@ class SpotifyWidget(QWidget):
         )
         self.artist_label.setText(self.current_artist_text)
 
-        self.set_play_icon(bool(current_track.get("is_playing")))
+        if sync_playback and "is_playing" in current_track:
+            self.set_play_icon(bool(current_track["is_playing"]))
 
         device = current_track.get("device") or {}
         self.active_device_id = device.get("id")
@@ -771,37 +850,37 @@ class SpotifyWidget(QWidget):
         if self.auth_failed:
             return
 
-        requested_play_state = not self.is_playing
-        self.set_play_icon(requested_play_state)
+        # Each press captures its own action. Only the GUI thread owns the queue.
+        self.set_play_icon(not self.is_playing)
+        self.play_commands.append((self.is_playing, self.active_device_id))
+        if len(self.play_commands) == 1:
+            self.send_play_command()
 
-        def task():
-            playback = self.spotify.current_playback()
-            actual_is_playing = bool((playback or {}).get("is_playing"))
-            device = (playback or {}).get("device") or {}
-            device_id = device.get("id") or self.active_device_id
+    def send_play_command(self):
+        play, device_id = self.play_commands[0]
+        command = self.spotify.start_playback if play else self.spotify.pause_playback
 
-            # Use the actual Spotify state, not only the optimistic UI state.
-            # This avoids sending pause again when the UI says play but Spotify
-            # still reports the phone as playing for a moment.
-            if actual_is_playing:
-                try:
-                    self.spotify.pause_playback()
-                except Exception as first_exc:
-                    # Some devices behave differently with/without device_id.
-                    # Try the explicit device once, then let the caller log it.
-                    if device_id:
-                        print("Pause without device_id failed, trying active device_id")
-                        print(str(first_exc))
-                        self.spotify.pause_playback(device_id=device_id)
-                    else:
-                        raise
-            else:
+        def worker():
+            try:
                 if device_id:
-                    self.spotify.start_playback(device_id=device_id)
+                    command(device_id=device_id)
                 else:
-                    self.spotify.start_playback()
+                    command()
+            except Exception:
+                self.play_command_finished.emit(False)
+            else:
+                self.play_command_finished.emit(True)
 
-        self.run_background(task, refresh_after=True, fatal_errors=False)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_play_command(self, succeeded):
+        self.play_commands.popleft()
+        if self.play_commands:
+            self.send_play_command()
+            return
+        # Let Spotify catch up before normal polling resumes icon updates.
+        # On failure the next fresh poll can correct the display immediately.
+        self.play_sync_after = monotonic() + (2.0 if succeeded else 0.0)
 
     def next_song(self):
         if self.auth_failed:
@@ -857,7 +936,13 @@ def main():
     details = get_credentials(CredentialStore(BASE_DIR), manage="--settings" in sys.argv)
     if details is None:
         return 0
-    widget = SpotifyWidget(make_spotify_client(details))
+    # Only the explicit plus action needs to upgrade an existing playback login.
+    spotify = make_spotify_client(details)
+    library = make_spotify_client(details, library=True)
+    widget = SpotifyWidget(
+        spotify, library, library_authorized(spotify),
+        playlist_factory=lambda: make_spotify_client(details, playlists=True),
+    )
     widget.move(300, 300)
     widget.show()
     return app.exec()

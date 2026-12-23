@@ -82,7 +82,7 @@ class SetupDialog(QDialog):
     def reset(self):
         answer = QMessageBox.question(
             self, "Reset Spotify Widget",
-            "Remove this installation's saved app details and Spotify session?\n"
+            "Remove this installation's saved app details, Spotify session and playlist order?\n"
             "Any old credentials.py file will remain on disk.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

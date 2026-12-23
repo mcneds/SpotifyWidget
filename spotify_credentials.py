@@ -7,6 +7,9 @@ from pathlib import Path
 import pywintypes
 import win32cred
 
+from playlists import CACHE_FILE
+from playlist_index import INDEX_FILE
+
 REDIRECT_URI = "http://127.0.0.1:25566/callback"
 ERROR_NOT_FOUND = 1168
 
@@ -99,6 +102,12 @@ class CredentialStore:
 
     def reset(self):
         self._clear_session()
+        try:
+            for filename in (CACHE_FILE, INDEX_FILE):
+                self.cache.with_name(filename).unlink(missing_ok=True)
+                self.cache.with_name(filename).with_suffix(".tmp").unlink(missing_ok=True)
+        except OSError:
+            raise SetupError("Cannot clear playlist data. Check folder permissions.") from None
         try:
             win32cred.CredDelete(self.target, win32cred.CRED_TYPE_GENERIC, 0)
         except pywintypes.error as exc:
