@@ -145,6 +145,26 @@ class PickerTests(unittest.TestCase):
         self.assertTrue(p.cache.rows[0].pinned)
         self.assertEqual(p.rows.count(), 4)
 
+    def test_large_playlist_uses_index_on_repeat_add(self):
+        from playlist_index import INDEX_FILE
+        p = self.picker
+        p.cache.rows[0].count = 101
+        self.client.current_user.return_value = {"id": "me"}
+        self.client.playlist.return_value = {"snapshot_id": "a", "items": {"total": 101}}
+        self.client.playlist_items.side_effect = [
+            {"total": 101, "items": [None] * 100},
+            {"total": 101, "items": [{"item": {"uri": "spotify:track:abc"}}]},
+        ]
+        with patch("playlist_picker.threading.Thread") as thread:
+            for _ in range(2):
+                p.rows.added.clear()
+                p.add(0)
+                thread.call_args.kwargs["target"]()
+                self.assertIn("a", p.rows.added)
+        self.assertTrue(self.path.with_name(INDEX_FILE).exists())
+        self.assertEqual(self.client.playlist_items.call_count, 2)
+        self.client._post.assert_not_called()
+
     def test_plus_adds_captured_track_once(self):
         p = self.picker
         self.client.current_user.return_value = {"id": "me"}

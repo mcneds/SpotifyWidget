@@ -167,10 +167,10 @@ The first **+** opens Spotify in your browser to request library read and write 
 Right-click or hold the title's **+** or green check for half a second. Approve playlist access in the browser the first time. The picker keeps the song shown at the top even if playback advances. Use the search box to filter your playlists and collaborative playlists.
 
 - Click a pin on the left to pin or unpin. Drag names to move rows within the pinned or unpinned group. Clear search to reorder.
-- Click **+** on the right to add the song. The widget checks the selected playlist for duplicates first. Checking large playlists can take a while. A check indicates the song was found or added. Liked Songs stays unchanged.
+- Click **+** on the right to add the song. The widget checks the selected playlist for duplicates first. The first check of a large playlist indexes its track URIs locally. Later checks compare the live Spotify snapshot ID and item count with the saved index. Adding a song through the widget updates the index immediately. External changes trigger a rebuild with progress shown in the picker. A check indicates the song was found or added. Liked Songs stays unchanged.
 - Press **Esc** to close. Keyboard users can press Enter in search to focus a result, then use the arrow keys, **P** to pin and Enter to add.
 
-The initial list follows Spotify's order. Pins and ordering are local and persist in the Git-ignored `.spotify_playlists.json` file. The picker opens from disk and refreshes on open after 15 minutes or when you click **Refresh**. It retains the order of existing IDs, updates names, removes missing playlists and appends new ones in Spotify order. Resetting the widget through **Manage Spotify.bat** clears this cache.
+The initial list follows Spotify's order. Pins and ordering are local and persist in the Git-ignored `.spotify_playlists.json` file. The picker opens from disk and refreshes on open after 15 minutes or when you click **Refresh**. It retains the order of existing IDs, updates names, removes missing playlists and appends new ones in Spotify order. Resetting the widget through **Manage Spotify.bat** clears this cache and the separate, Git-ignored track index in `.spotify_track_index.json`.
 
 ## Project files
 

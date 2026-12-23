@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 )
 
 from player_controls import IconButton
+from playlist_index import INDEX_FILE, PlaylistChanged
 from playlists import PlaylistCache, fetch_playlists, add_once
 
 
@@ -190,6 +191,7 @@ class PlaylistList(QListWidget):
 
 class PlaylistPicker(QDialog):
     finished_job = pyqtSignal(str, object, str)
+    indexing = pyqtSignal(int, int)
 
     def __init__(self, parent, client, path):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
@@ -253,6 +255,7 @@ class PlaylistPicker(QDialog):
         self.status.setFixedHeight(34)
         box.addWidget(self.status)
         self.finished_job.connect(self.complete)
+        self.indexing.connect(self.show_index_progress)
         self.populate()
 
     def open_for(self, track_id, title, anchor):
@@ -343,7 +346,16 @@ class PlaylistPicker(QDialog):
         if self.busy or row.id in self.rows.added:
             return
         track_id, owner = self.track_id, self.cache.owner
-        self.run_job(row.id, lambda: add_once(self.client, row.id, track_id, owner))
+        path = self.cache.path.with_name(INDEX_FILE) if row.count is None or row.count > 100 else None
+        self.run_job(row.id, lambda: add_once(
+            self.client, row.id, track_id, owner, index_path=path, progress=self.indexing.emit,
+        ))
+
+    def show_index_progress(self, done, total):
+        if done < total:
+            self.status.setText(f"Updating song index… {done:,} of {total:,}")
+        else:
+            self.status.setText("Verifying playlist changes…")
 
     def run_job(self, playlist_id, task):
         self.busy = True
@@ -359,7 +371,9 @@ class PlaylistPicker(QDialog):
             except Exception as exc:
                 result = None
                 status = getattr(exc, "http_status", None)
-                if status == 429:
+                if isinstance(exc, PlaylistChanged):
+                    error = "Playlist changed during the check. Please try again."
+                elif status == 429:
                     error = "Spotify is busy. Try again later."
                 elif status == 403:
                     error = "No edit access. Refresh or check Spotify permissions."

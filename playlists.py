@@ -5,6 +5,8 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from playlist_index import TrackIndex
+
 
 CACHE_FILE = ".spotify_playlists.json"
 PLAYLIST_SCOPES = {
@@ -97,13 +99,8 @@ def fetch_playlists(client):
         offset += len(page["items"])
 
 
-def add_once(client, playlist_id, track_id, owner):
-    """Inspect only the selected playlist. Never retry an ambiguous append."""
-    if not playlist_id.isalnum() or not track_id.isalnum():
-        raise ValueError("Invalid Spotify ID")
-    if client.current_user()["id"] != owner:
-        raise ValueError("Account changed")
-    uri = "spotify:track:" + track_id
+def _contains(client, playlist_id, uri):
+    """A small playlist normally needs just one request and no disk lookup."""
     offset = 0
     while True:
         page = client.playlist_items(
@@ -116,13 +113,35 @@ def add_once(client, playlist_id, track_id, owner):
                 raise ValueError("Playlist items unavailable")
             song = entry.get("item") or entry.get("track") or {}
             if song.get("uri") == uri:
-                return False
+                return True
         if not page.get("next"):
-            break
+            return False
         if not page["items"]:
             raise ValueError("Incomplete playlist contents")
         offset += len(page["items"])
+
+
+def add_once(client, playlist_id, track_id, owner, *, index_path=None, progress=None):
+    """Inspect only the selected playlist. Never retry an ambiguous append."""
+    if not playlist_id.isalnum() or not track_id.isalnum():
+        raise ValueError("Invalid Spotify ID")
+    if client.current_user()["id"] != owner:
+        raise ValueError("Account changed")
+    uri = "spotify:track:" + track_id
+    if index_path is None:
+        if _contains(client, playlist_id, uri):
+            return False
+    else:
+        index = TrackIndex(index_path, owner)
+        uris = index.get(client, playlist_id, progress)
+        if uri in uris:
+            return False
+
     # Spotipy 2.26 sends a bare list in playlist_add_items. Use the API's
     # documented {"uris": [...]} body with the same OAuth and proxy session.
-    client._post(f"playlists/{playlist_id}/items", payload={"uris": [uri]})
+    response = client._post(f"playlists/{playlist_id}/items", payload={"uris": [uri]})
+    if index_path is not None and isinstance(response, dict) and response.get("snapshot_id"):
+        # Use the version returned by our append. The next check still compares
+        # both the live version and count, including any intervening edits.
+        index.save(playlist_id, response["snapshot_id"], uris + [uri])
     return True
