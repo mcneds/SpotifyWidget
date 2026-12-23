@@ -6,3 +6,5 @@ MediaWidget/
 credentials.py
 MediaWidget.lnk
 .spotify_widget.lock
+.spotify_playlists.json
+.spotify_playlists.tmp

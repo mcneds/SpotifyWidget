@@ -134,6 +134,8 @@ class SetupTests(unittest.TestCase):
 
     def test_reset_requires_confirmation_and_only_clears_this_install(self):
         self.store.cache.write_text("old session")
+        playlists = self.root / ".spotify_playlists.json"
+        playlists.write_text("{}")
         dialog = SetupDialog(self.store, self.details)
         with patch.object(win32cred, "CredDelete", side_effect=self.missing) as delete, \
              patch.object(QMessageBox, "question", side_effect=[
@@ -145,6 +147,7 @@ class SetupTests(unittest.TestCase):
             dialog.reset()
             delete.assert_called_once_with(self.store.target, win32cred.CRED_TYPE_GENERIC, 0)
         self.assertFalse(self.store.cache.exists())
+        self.assertFalse(playlists.exists())
         self.assertFalse(dialog.client_id.text())
         self.assertNotEqual(self.store.target, CredentialStore(self.root / "other").target)
 

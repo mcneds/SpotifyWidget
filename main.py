@@ -9,7 +9,9 @@ import spotipy
 from spotify_auth import RecoveringSpotifyOAuth
 from spotify_credentials import CredentialStore, REDIRECT_URI
 from spotify_setup import get_credentials
-from player_controls import IconButton, ScrollingText
+from player_controls import IconButton, ScrollingText, SaveButton
+from playlists import CACHE_FILE, PLAYLIST_SCOPES
+from playlist_picker import PlaylistPicker
 
 from PyQt6.QtCore import (
     Qt,
@@ -102,7 +104,7 @@ button_icon_size = 18
 LIBRARY_SCOPES = {"user-library-read", "user-library-modify"}
 
 
-def make_spotify_client(details, *, library=False):
+def make_spotify_client(details, *, library=False, playlists=False):
     session = requests.Session()
 
     if USE_PX_PROXY:
@@ -117,8 +119,10 @@ def make_spotify_client(details, *, library=False):
             session.auth = HttpNegotiateAuth()
 
     scopes = ["user-read-playback-state", "user-modify-playback-state", "user-read-currently-playing"]
-    if library:
+    if library or playlists:
         scopes.extend(sorted(LIBRARY_SCOPES))
+    if playlists:
+        scopes.extend(sorted(PLAYLIST_SCOPES))
     auth_manager = RecoveringSpotifyOAuth(
         client_id=details.client_id,
         client_secret=details.secret,
@@ -133,6 +137,8 @@ def make_spotify_client(details, *, library=False):
         auth_manager=auth_manager,
         requests_session=session,
         requests_timeout=15,
+        # An automatic retry after an ambiguous playlist POST could double-add.
+        **({"retries": 0, "status_retries": 0} if playlists else {}),
     )
 
 
@@ -151,11 +157,13 @@ class SpotifyWidget(QWidget):
     reauthorization_requested = pyqtSignal()
     library_result = pyqtSignal(int, bool, object)
 
-    def __init__(self, spotify, library=None, library_ready=False):
+    def __init__(self, spotify, library=None, library_ready=False, playlist_factory=None):
         super().__init__()
         self.spotify = spotify
         self.library = library if library is not None else spotify
         self.library_ready = library_ready
+        self.playlist_factory = playlist_factory
+        self.picker = None
         self.track_id = None
         self.pending_track_id = None
         self.saved = False
@@ -308,7 +316,8 @@ class SpotifyWidget(QWidget):
         title_layout.setSpacing(6)
         self.song_title_label = ScrollingText("Spotify Widget", title=True)
         title_layout.addWidget(self.song_title_label, 1)
-        self.like_button = IconButton("plus", "Add to Liked Songs")
+        self.like_button = SaveButton()
+        self.like_button.playlists_requested.connect(self.open_playlists)
         self.like_button.clicked.connect(lambda: self.request_library(toggle=True))
         self.update_like_button()
         title_layout.addWidget(self.like_button)
@@ -457,7 +466,16 @@ class SpotifyWidget(QWidget):
     # -------------------------------------------------------------------------
     # UI state
     # -------------------------------------------------------------------------
+    def open_playlists(self):
+        if not self.track_id or self.pending_track_id or not self.playlist_factory:
+            return
+        if self.picker is None:
+            self.picker = PlaylistPicker(self, self.playlist_factory(), BASE_DIR / CACHE_FILE)
+        self.picker.open_for(self.track_id, self.song_title_label.full_text, self.like_button)
+
     def toggle_compact(self):
+        if self.picker:
+            self.picker.hide()
         self.compact = not self.compact
         QToolTip.hideText()
         self.collapse_button.set_icon(
@@ -906,7 +924,10 @@ def main():
     # Only the explicit plus action needs to upgrade an existing playback login.
     spotify = make_spotify_client(details)
     library = make_spotify_client(details, library=True)
-    widget = SpotifyWidget(spotify, library, library_authorized(spotify))
+    widget = SpotifyWidget(
+        spotify, library, library_authorized(spotify),
+        playlist_factory=lambda: make_spotify_client(details, playlists=True),
+    )
     widget.move(300, 300)
     widget.show()
     return app.exec()

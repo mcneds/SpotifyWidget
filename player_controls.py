@@ -1,6 +1,6 @@
 """Small, scalable controls used by the floating player."""
 
-from PyQt6.QtCore import Qt, QPointF, QRectF, QVariantAnimation
+from PyQt6.QtCore import Qt, QPointF, QRectF, QVariantAnimation, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFontMetricsF, QPainter, QPen
 from PyQt6.QtWidgets import QPushButton, QWidget
 
@@ -143,3 +143,45 @@ class IconButton(QPushButton):
                 p.rotate(45)
             p.drawLine(-4, 0, 4, 0)
             p.drawLine(0, -4, 0, 4)
+
+class SaveButton(IconButton):
+    """Click for Liked Songs, hold or right-click for playlists."""
+
+    playlists_requested = pyqtSignal()
+
+    def __init__(self):
+        super().__init__("plus", "Add to Liked Songs")
+        self.setAccessibleDescription("Right-click or hold to choose a playlist")
+        self.hold = QTimer(self)
+        self.hold.setSingleShot(True)
+        self.hold.setInterval(480)
+        self.hold.timeout.connect(self.open_held)
+        self.held = False
+
+    def open_held(self):
+        if self.isEnabled() and self.isDown():
+            self.held = True
+            self.setDown(False)
+            self.playlists_requested.emit()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.held = False
+            self.hold.start()
+
+    def mouseReleaseEvent(self, event):
+        self.hold.stop()
+        if event.button() == Qt.MouseButton.RightButton:
+            if self.rect().contains(event.position().toPoint()):
+                self.playlists_requested.emit()
+            event.accept()
+            return
+        if self.held:
+            self.setDown(False)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
