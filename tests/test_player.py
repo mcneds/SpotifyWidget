@@ -30,6 +30,18 @@ class PlayerTests(unittest.TestCase):
         self.track = {"id": "song", "type": "track", "name": "A",
                       "artists": [{"name": "B"}]}
 
+    def test_hover_labels_are_accessible_without_popups(self):
+        w = self.widget
+        w.apply_track_state({"item": self.track}, None, None)
+        for control in (w.song_title_label, w.artist_label, w.like_button,
+                        w.collapse_button, w.close_button):
+            self.assertTrue(control.accessibleName())
+            self.assertEqual(control.toolTip(), "")
+        w.artist_label.setText("Long artist name " * 10)
+        w.collapse_button.click()
+        self.assertEqual(w.artist_label.toolTip(), "")
+        self.assertEqual(w.collapse_button.toolTip(), "")
+
     def test_wrap_and_both_holds_survive_polling(self):
         self.track["name"] = "Long title " * 12
         self.track["artists"][0]["name"] = "Long artist " * 12
@@ -111,7 +123,7 @@ class PlayerTests(unittest.TestCase):
         self.library.current_user_saved_tracks_add.assert_called_once_with(["song"])
         self.assertEqual(w.like_button.symbol, "saved")
         self.assertTrue(w.like_button.isEnabled())
-        self.assertEqual(w.like_button.toolTip(), "Remove from Liked Songs")
+        self.assertEqual(w.like_button.accessibleName(), "Remove from Liked Songs")
 
     def test_track_change_during_save(self):
         w = self.widget
@@ -143,7 +155,7 @@ class PlayerTests(unittest.TestCase):
             thread.assert_called_once()
         self.assertEqual(w.like_button.symbol, "saved")
         self.assertTrue(w.like_button.isEnabled())
-        self.assertEqual(w.like_button.toolTip(), "Remove from Liked Songs")
+        self.assertEqual(w.like_button.accessibleName(), "Remove from Liked Songs")
 
     def test_failure_allows_retry(self):
         w = self.widget

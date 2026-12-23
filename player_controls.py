@@ -30,7 +30,6 @@ class ScrollingText(QWidget):
             return  # Repeated playback polls must not restart the scroll.
         self.full_text = text
         self.setAccessibleName(text)
-        self.setToolTip(text)
         self._layout_text()
 
     def showEvent(self, event):
@@ -94,7 +93,6 @@ class IconButton(QPushButton):
 
     def set_icon(self, symbol, label):
         self.symbol = symbol
-        self.setToolTip(label)
         self.setAccessibleName(label)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.update()
