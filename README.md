@@ -149,8 +149,8 @@ This is useful for temporary overrides without editing any files.
 | Action | Control |
 |---|---|
 | Move widget | Drag the handle at the top |
-| Collapse or expand | Top-left arrow hides or restores artwork and artist |
-| Add to Liked Songs | Circled plus beside the title. A green check means saved |
+| Collapse or expand | The top-left arrow folds the player into a narrow drag bar. Click again to restore it |
+| Toggle Liked Songs | Click the circled plus to save the song or the green check to remove it |
 | Previous track | Left transport button |
 | Play / pause | Center transport button |
 | Next track | Right transport button |
@@ -159,7 +159,7 @@ This is useful for temporary overrides without editing any files.
 
 Long titles and artist names scroll continuously, pausing at the start and end. The widget checks playback every five seconds without restarting the scroll.
 
-The first **+** opens Spotify in your browser to request library read and write access. Approving saves the song shown when you clicked. Playback works without library access. If you close the browser before approving, restart the widget to retry. The button only adds songs. It cannot remove them. Local files and episodes are excluded.
+The first **+** opens Spotify in your browser to request library read and write access. Approving saves the song shown when you clicked. Playback works without library access. If you close the browser before approving, restart the widget to retry. Local files and episodes are excluded.
 
 ## Project files
 

@@ -21,6 +21,8 @@ from PyQt6.QtCore import (
     QPoint,
     QEvent,
     pyqtSignal,
+    QAbstractAnimation,
+    QVariantAnimation,
     QPropertyAnimation,
     QEasingCurve,
 )
@@ -155,7 +157,7 @@ class SpotifyWidget(QWidget):
         self.library = library if library is not None else spotify
         self.library_ready = library_ready
         self.track_id = None
-        self.saving_id = None
+        self.pending_track_id = None
         self.saved = False
         self.library_request = 0
         self.library_result.connect(self.apply_library_result)
@@ -234,19 +236,12 @@ class SpotifyWidget(QWidget):
         self.active_device_id = None
         self.current_artist_text = "Starting..."
 
-        root = QVBoxLayout()
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(5)
-        root.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.setLayout(root)
-
-        # ---------------------------------------------------------------------
-        # The header and metadata pills line up with the transport controls.
-        # ---------------------------------------------------------------------
-        self.grab_area = QWidget()
-        self.grab_area.setObjectName("grabArea")
+        # Keep the body at its full dimensions so the window clips it smoothly
+        # instead of squeezing the rows together while collapsing.
         row_width = widget_width - 28
-        self.grab_area.setFixedSize(row_width, 26)
+        self.grab_area = QWidget(self)
+        self.grab_area.setObjectName("grabArea")
+        self.grab_area.setGeometry(14, 8, row_width, 26)
         self.grab_area.setCursor(Qt.CursorShape.ArrowCursor)
         self.grab_area.installEventFilter(self)
 
@@ -278,7 +273,18 @@ class SpotifyWidget(QWidget):
         self.close_button.clicked.connect(QApplication.instance().quit)
         grab_row.addWidget(self.close_button, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        root.addWidget(self.grab_area, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.body = QWidget(self)
+        self.body.setGeometry(14, 39, row_width, widget_height - 39)
+        root = QVBoxLayout(self.body)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(5)
+        root.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.fold = QVariantAnimation(self)
+        self.fold.setStartValue(0.0)
+        self.fold.setEndValue(2.0)
+        self.fold.setDuration(340)
+        self.fold.valueChanged.connect(self.apply_fold)
 
         # ---------------------------------------------------------------------
         # Album art
@@ -303,7 +309,7 @@ class SpotifyWidget(QWidget):
         self.song_title_label = ScrollingText("Spotify Widget", title=True)
         title_layout.addWidget(self.song_title_label, 1)
         self.like_button = IconButton("plus", "Add to Liked Songs")
-        self.like_button.clicked.connect(lambda: self.request_library(save=True))
+        self.like_button.clicked.connect(lambda: self.request_library(toggle=True))
         self.update_like_button()
         title_layout.addWidget(self.like_button)
         root.addWidget(self.title_row, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -453,15 +459,35 @@ class SpotifyWidget(QWidget):
     # -------------------------------------------------------------------------
     def toggle_compact(self):
         self.compact = not self.compact
-        self.album_art_label.setVisible(not self.compact)
-        self.artist_row.setVisible(not self.compact)
+        QToolTip.hideText()
         self.collapse_button.set_icon(
             "down" if self.compact else "up",
             "Expand widget" if self.compact else "Collapse widget",
         )
-        # Retain the header's position and keep playback controls available.
-        hidden_height = self.album_art_label.height() + self.artist_row.height() + 2 * self.layout().spacing()
-        self.setFixedHeight(widget_height - hidden_height if self.compact else widget_height)
+        self.fold.setDirection(
+            QAbstractAnimation.Direction.Forward if self.compact
+            else QAbstractAnimation.Direction.Backward
+        )
+        # Reverse in place if the arrow is clicked during the transition.
+        if self.fold.state() != QAbstractAnimation.State.Running:
+            self.fold.start()
+
+    def apply_fold(self, progress):
+        def ease(t):
+            return t * t * (3 - 2 * t)
+
+        vertical = ease(min(progress, 1.0))
+        horizontal = ease(max(progress - 1.0, 0.0))
+        header_height = self.grab_area.height()
+        width = round(widget_width + (108 - widget_width) * horizontal)
+        height = round(widget_height + (header_height - widget_height) * vertical)
+        left = round(14 * (1 - horizontal))
+        top = round(8 * (1 - vertical))
+        self.body.setVisible(height > self.body.y())
+        self.grab_animation.stop()
+        self.grab_visual.setFixedWidth(round(54 - 14 * horizontal))
+        self.grab_area.setGeometry(left, top, width - 2 * left, header_height)
+        self.setFixedSize(width, height)
 
     def set_track(self, track):
         track_id = None
@@ -473,65 +499,71 @@ class SpotifyWidget(QWidget):
         self.library_request += 1
         self.saved = False
         self.update_like_button()
-        if track_id and self.library_ready and not self.saving_id:
-            self.request_library(save=False)
+        if track_id and self.library_ready and not self.pending_track_id:
+            self.request_library(toggle=False)
 
     def update_like_button(self):
-        if self.track_id and self.saved:
-            icon, tip = "saved", "In Liked Songs"
-        elif self.saving_id:
-            icon, tip = "busy", "Saving song or waiting for Spotify authorization"
+        if self.pending_track_id:
+            icon, tip = "busy", "Updating Liked Songs or waiting for Spotify authorization"
         elif not self.track_id:
             icon, tip = "plus", "Play a Spotify track to add it to Liked Songs"
+        elif self.saved:
+            icon, tip = "saved", "Remove from Liked Songs"
         else:
             icon, tip = "plus", "Add to Liked Songs"
             if not self.library_ready:
                 tip += " (authorize in your browser)"
         self.like_button.set_icon(icon, tip)
-        self.like_button.setEnabled(bool(self.track_id and not self.saved and not self.saving_id))
+        self.like_button.setEnabled(bool(self.track_id and not self.pending_track_id))
 
-    def request_library(self, *, save):
-        # Capture the displayed song before any network or browser delay.
+    def request_library(self, *, toggle):
+        # Capture both the song and the intended change before starting the worker.
         track_id = self.track_id
-        if not track_id or self.saving_id or self.saved:
+        if not track_id or self.pending_track_id:
             return
         self.library_request += 1
         request = self.library_request
-        if save:
-            self.saving_id = track_id
+        if toggle:
+            self.pending_track_id = track_id
             self.update_like_button()
+        target_saved = not self.saved
 
         def worker():
             try:
-                if save:
-                    self.library.current_user_saved_tracks_add([track_id])
-                    result = True
+                if toggle:
+                    if target_saved:
+                        self.library.current_user_saved_tracks_add([track_id])
+                    else:
+                        self.library.current_user_saved_tracks_delete([track_id])
+                    result = target_saved
                 else:
                     result = self.spotify.current_user_saved_tracks_contains([track_id])[0]
             except Exception:
                 result = None
-            self.library_result.emit(request, save, result)
+            self.library_result.emit(request, toggle, result)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def apply_library_result(self, request, save, result):
-        if save:
-            self.saving_id = None
-            if result:
+    def apply_library_result(self, request, toggle, result):
+        if toggle:
+            self.pending_track_id = None
+            if result is not None:
                 self.library_ready = True
         if request != self.library_request:
             # A new track arrived. Never apply an old checkmark to it.
-            if save:
+            if toggle:
                 self.update_like_button()
                 if self.library_ready and self.track_id:
-                    self.request_library(save=False)
+                    self.request_library(toggle=False)
             return
-        self.saved = bool(result)
+        if result is not None:
+            self.saved = result
         self.update_like_button()
-        if save and result is None:
+        if toggle and result is None:
+            action = "remove from" if self.saved else "add to"
             QToolTip.showText(
                 self.like_button.mapToGlobal(self.like_button.rect().bottomLeft()),
-                "Could not save to Liked Songs. Check Spotify access and try again.",
+                f"Could not {action} Liked Songs. Check Spotify access and try again.",
                 self.like_button,
             )
 
@@ -579,6 +611,8 @@ class SpotifyWidget(QWidget):
         self.grab_visual.style().polish(self.grab_visual)
         self.grab_visual.update()
 
+        if self.compact or self.fold.state() == QAbstractAnimation.State.Running:
+            return
         target_width = 78 if pressed else 68 if hovered else 54
         current_width = self.grab_visual.minimumWidth()
 

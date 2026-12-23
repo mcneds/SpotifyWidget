@@ -59,19 +59,44 @@ class PlayerTests(unittest.TestCase):
     def test_system_close_quits_the_tool_window(self):
         self.assertTrue(self.widget.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
 
-    def test_collapse_preserves_controls(self):
+    def test_collapse_hides_body_then_shrinks_header(self):
+        w = self.widget
+        controls = (w.album_art_label, w.artist_label, w.play_button, w.prev_button,
+                    w.next_button, w.song_title_label, w.like_button)
+        w.collapse_button.click()
+        half = w.fold.duration() // 2
+        w.fold.setCurrentTime(half // 2)
+        self.assertLess(w.height(), main.widget_height)
+        self.assertEqual(w.width(), main.widget_width)
+        w.fold.setCurrentTime(half)
+        self.assertEqual(w.height(), w.grab_area.height())
+        self.assertEqual(w.width(), main.widget_width)
+        self.assertTrue(all(not control.isVisible() for control in controls))
+        w.fold.setCurrentTime(w.fold.duration())
+        self.app.processEvents()
+        self.assertLess(w.width(), main.widget_width // 2)
+        self.assertEqual(w.grab_area.geometry(), w.rect())
+        for button in (w.collapse_button, w.grab_visual, w.close_button):
+            self.assertTrue(button.isVisible())
+            self.assertTrue(w.grab_area.rect().contains(button.geometry()))
+        w.collapse_button.click()
+        w.fold.setCurrentTime(half)
+        self.assertEqual(w.width(), main.widget_width)
+        self.assertEqual(w.height(), w.grab_area.height())
+        w.fold.setCurrentTime(0)
+        self.assertTrue(all(control.isVisible() for control in controls))
+        self.assertEqual(w.height(), main.widget_height)
+
+    def test_can_reverse_mid_fold(self):
         w = self.widget
         w.collapse_button.click()
-        self.app.processEvents()
-        self.assertLess(w.height(), main.widget_height)
-        self.assertFalse(w.album_art_label.isVisible())
-        self.assertFalse(w.artist_label.isVisible())
-        for control in (w.play_button, w.song_title_label, w.like_button, w.grab_area):
-            self.assertTrue(control.isVisible())
-        self.assertLess(w.play_button.geometry().bottom(), w.height())
+        w.fold.setCurrentTime(240)
+        size = w.size()
         w.collapse_button.click()
-        self.assertTrue(w.artist_label.isVisible())
-        self.assertEqual(w.height(), main.widget_height)
+        self.assertEqual(w.size(), size)
+        w.fold.setCurrentTime(0)
+        self.assertTrue(w.body.isVisible())
+        self.assertEqual(w.grab_area.width(), main.widget_width - 28)
 
     def test_save_only_on_explicit_click(self):
         w = self.widget
@@ -85,7 +110,8 @@ class PlayerTests(unittest.TestCase):
             thread.call_args.kwargs["target"]()
         self.library.current_user_saved_tracks_add.assert_called_once_with(["song"])
         self.assertEqual(w.like_button.symbol, "saved")
-        self.assertFalse(w.like_button.isEnabled())
+        self.assertTrue(w.like_button.isEnabled())
+        self.assertEqual(w.like_button.toolTip(), "Remove from Liked Songs")
 
     def test_track_change_during_save(self):
         w = self.widget
@@ -116,7 +142,8 @@ class PlayerTests(unittest.TestCase):
             w.set_track(self.track)
             thread.assert_called_once()
         self.assertEqual(w.like_button.symbol, "saved")
-        self.assertFalse(w.like_button.isEnabled())
+        self.assertTrue(w.like_button.isEnabled())
+        self.assertEqual(w.like_button.toolTip(), "Remove from Liked Songs")
 
     def test_failure_allows_retry(self):
         w = self.widget
@@ -128,3 +155,49 @@ class PlayerTests(unittest.TestCase):
             hint.assert_called_once()
         self.assertTrue(w.like_button.isEnabled())
         self.assertFalse(w.auth_failed)
+
+    def test_second_click_removes_and_third_click_saves_again(self):
+        w = self.widget
+        w.set_track(self.track)
+        with patch.object(main.threading, "Thread") as thread:
+            for expected in ("saved", "plus", "saved"):
+                w.like_button.click()
+                self.assertFalse(w.like_button.isEnabled())
+                thread.call_args.kwargs["target"]()
+                self.assertTrue(w.like_button.isEnabled())
+                self.assertEqual(w.like_button.symbol, expected)
+        self.library.current_user_saved_tracks_delete.assert_called_once_with(["song"])
+        self.assertEqual(self.library.current_user_saved_tracks_add.call_count, 2)
+
+    def test_failed_removal_preserves_check_and_can_retry(self):
+        w = self.widget
+        w.library_ready = True
+        self.playback.current_user_saved_tracks_contains.return_value = [True]
+        self.library.current_user_saved_tracks_delete.side_effect = [RuntimeError(), None]
+        with patch.object(main.threading, "Thread") as thread, patch.object(main.QToolTip, "showText") as hint:
+            w.set_track(self.track)
+            thread.call_args.kwargs["target"]()
+            w.like_button.click()
+            thread.call_args.kwargs["target"]()
+            hint.assert_called_once()
+            self.assertEqual(w.like_button.symbol, "saved")
+            self.assertTrue(w.like_button.isEnabled())
+            w.like_button.click()
+            thread.call_args.kwargs["target"]()
+        self.assertEqual(w.like_button.symbol, "plus")
+        self.library.current_user_saved_tracks_add.assert_not_called()
+
+    def test_removal_stays_on_clicked_song_after_skip(self):
+        w = self.widget
+        w.library_ready = True
+        self.playback.current_user_saved_tracks_contains.return_value = [True]
+        with patch.object(main.threading, "Thread") as thread:
+            w.set_track(self.track)
+            thread.call_args.kwargs["target"]()
+            w.like_button.click()
+            w.set_track(dict(self.track, id="other"))
+            thread.call_args.kwargs["target"]()
+            thread.call_args.kwargs["target"]()
+        self.library.current_user_saved_tracks_delete.assert_called_once_with(["song"])
+        self.playback.current_user_saved_tracks_contains.assert_called_with(["other"])
+        self.assertEqual(w.like_button.symbol, "saved")
