@@ -153,7 +153,7 @@ This is useful for temporary overrides without editing any files.
 | Toggle Liked Songs | Click the circled plus to save the song or the green check to remove it |
 | Add to a playlist | Right-click or hold the plus or green check, then click + beside a playlist |
 | Previous track | Left transport button |
-| Play / pause | Center transport button |
+| Play / pause | The center button switches immediately. Each press sends one command in click order. |
 | Next track | Right transport button |
 | Close | `X` in the upper-right |
 | Close from keyboard | `Esc` or `Ctrl+Q` |

@@ -2,7 +2,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 if sys.platform != "win32":
     raise unittest.SkipTest("The player uses Windows Credential Manager")
@@ -29,6 +29,76 @@ class PlayerTests(unittest.TestCase):
         self.addCleanup(self.widget.close)
         self.track = {"id": "song", "type": "track", "name": "A",
                       "artists": [{"name": "B"}]}
+
+    def test_play_pause_uses_each_click_without_playback_queries(self):
+        w = self.widget
+        w.apply_track_state({"item": self.track, "is_playing": True,
+                             "device": {"id": "player"}}, None, None)
+        with patch.object(main.threading, "Thread") as thread:
+            for expected in (False, True, False):
+                w.play_button.click()
+                self.assertEqual(w.is_playing, expected)
+                icon = w.pause_icon if expected else w.play_icon
+                self.assertEqual(w.play_button.icon().cacheKey(), icon.cacheKey())
+            # Only one request can be in flight. Later clicks still update the icon.
+            thread.assert_called_once()
+            for i in range(3):
+                thread.call_args_list[i].kwargs["target"]()
+                self.assertFalse(w.is_playing)
+            self.assertEqual(thread.call_count, 3)
+        self.assertEqual(self.playback.method_calls, [
+            call.pause_playback(device_id="player"),
+            call.start_playback(device_id="player"),
+            call.pause_playback(device_id="player"),
+        ])
+        self.assertFalse(w.play_commands)
+
+    def test_late_poll_and_empty_response_cannot_undo_play(self):
+        w = self.widget
+        self.playback.current_playback.return_value = {"item": self.track, "is_playing": False}
+        with patch.object(main.threading, "Thread") as thread, patch.object(main, "monotonic") as now:
+            now.return_value = 10
+            w.request_update_song_info()
+            old_poll = thread.call_args.kwargs["target"]
+            w.play_button.click()
+            w.apply_track_state(None, None, None)
+            self.assertTrue(w.is_playing)
+            now.return_value = 11
+            thread.call_args.kwargs["target"]()
+            self.playback.start_playback.assert_called_once_with()
+            now.return_value = 12
+            w.apply_track_state({"item": self.track, "is_playing": False}, None, None)
+            self.assertTrue(w.is_playing)
+            now.return_value = 20
+            old_poll()
+            self.assertTrue(w.is_playing)
+            # A fresh poll can still reflect changes from another device.
+            w.request_update_song_info()
+            thread.call_args.kwargs["target"]()
+            self.assertFalse(w.is_playing)
+
+    def test_failed_command_does_not_drop_the_next_click(self):
+        w = self.widget
+        self.playback.start_playback.side_effect = TimeoutError()
+        with patch.object(main.threading, "Thread") as thread:
+            w.play_button.click()
+            w.play_button.click()
+            thread.call_args.kwargs["target"]()
+            thread.call_args.kwargs["target"]()
+        self.assertEqual(self.playback.method_calls, [call.start_playback(), call.pause_playback()])
+        self.assertFalse(w.is_playing)
+        self.assertFalse(w.play_commands)
+
+    def test_last_command_failure_recovers_on_next_fresh_poll(self):
+        w = self.widget
+        self.playback.start_playback.side_effect = TimeoutError()
+        with patch.object(main.threading, "Thread") as thread:
+            w.play_button.click()
+            thread.call_args.kwargs["target"]()
+        self.assertTrue(w.is_playing)
+        w.apply_track_state({"item": self.track, "is_playing": False}, None, None)
+        self.assertFalse(w.is_playing)
+        self.playback.current_playback.assert_not_called()
 
     def test_hover_labels_are_accessible_without_popups(self):
         w = self.widget

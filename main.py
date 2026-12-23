@@ -1,6 +1,8 @@
 import os
 import sys
 import threading
+from collections import deque
+from time import monotonic
 from io import BytesIO
 from pathlib import Path
 
@@ -153,7 +155,8 @@ def library_authorized(client):
 class SpotifyWidget(QWidget):
     refresh_requested = pyqtSignal()
     error_requested = pyqtSignal(str, str)
-    track_loaded = pyqtSignal(object, object, object)
+    track_loaded = pyqtSignal(object, object, object, float)
+    play_command_finished = pyqtSignal(bool)
     reauthorization_requested = pyqtSignal()
     library_result = pyqtSignal(int, bool, object)
 
@@ -240,6 +243,9 @@ class SpotifyWidget(QWidget):
 
         self.auth_failed = False
         self.is_playing = False
+        self.play_commands = deque()
+        self.play_sync_after = 0.0
+        self.play_command_finished.connect(self.finish_play_command)
         self.loading = False
         self.active_device_id = None
         self.current_artist_text = "Starting..."
@@ -738,6 +744,7 @@ class SpotifyWidget(QWidget):
             return
 
         self.loading = True
+        requested_at = monotonic()
 
         def worker():
             try:
@@ -766,14 +773,14 @@ class SpotifyWidget(QWidget):
                             print(str(image_exc))
                             image_bytes = None
 
-                self.track_loaded.emit(current_track, image_bytes, None)
+                self.track_loaded.emit(current_track, image_bytes, None, requested_at)
 
             except Exception as exc:
-                self.track_loaded.emit(None, None, exc)
+                self.track_loaded.emit(None, None, exc, requested_at)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def apply_track_state(self, current_track, image_bytes, error):
+    def apply_track_state(self, current_track, image_bytes, error, requested_at=None):
         self.loading = False
 
         if error is not None:
@@ -791,7 +798,14 @@ class SpotifyWidget(QWidget):
 
             return
 
+        # A poll can start before a click and return much later with album art.
+        # Only polls started after the last command settled can change the icon.
+        if requested_at is None:
+            requested_at = monotonic()
+        sync_playback = not self.play_commands and requested_at >= self.play_sync_after
         if not current_track or not current_track.get("item"):
+            if not sync_playback:
+                return
             self.set_track(None)
             self.song_title_label.setText("Nothing playing")
             self.current_artist_text = "Start Spotify on your phone"
@@ -811,7 +825,8 @@ class SpotifyWidget(QWidget):
         )
         self.artist_label.setText(self.current_artist_text)
 
-        self.set_play_icon(bool(current_track.get("is_playing")))
+        if sync_playback and "is_playing" in current_track:
+            self.set_play_icon(bool(current_track["is_playing"]))
 
         device = current_track.get("device") or {}
         self.active_device_id = device.get("id")
@@ -835,37 +850,37 @@ class SpotifyWidget(QWidget):
         if self.auth_failed:
             return
 
-        requested_play_state = not self.is_playing
-        self.set_play_icon(requested_play_state)
+        # Each press captures its own action. Only the GUI thread owns the queue.
+        self.set_play_icon(not self.is_playing)
+        self.play_commands.append((self.is_playing, self.active_device_id))
+        if len(self.play_commands) == 1:
+            self.send_play_command()
 
-        def task():
-            playback = self.spotify.current_playback()
-            actual_is_playing = bool((playback or {}).get("is_playing"))
-            device = (playback or {}).get("device") or {}
-            device_id = device.get("id") or self.active_device_id
+    def send_play_command(self):
+        play, device_id = self.play_commands[0]
+        command = self.spotify.start_playback if play else self.spotify.pause_playback
 
-            # Use the actual Spotify state, not only the optimistic UI state.
-            # This avoids sending pause again when the UI says play but Spotify
-            # still reports the phone as playing for a moment.
-            if actual_is_playing:
-                try:
-                    self.spotify.pause_playback()
-                except Exception as first_exc:
-                    # Some devices behave differently with/without device_id.
-                    # Try the explicit device once, then let the caller log it.
-                    if device_id:
-                        print("Pause without device_id failed, trying active device_id")
-                        print(str(first_exc))
-                        self.spotify.pause_playback(device_id=device_id)
-                    else:
-                        raise
-            else:
+        def worker():
+            try:
                 if device_id:
-                    self.spotify.start_playback(device_id=device_id)
+                    command(device_id=device_id)
                 else:
-                    self.spotify.start_playback()
+                    command()
+            except Exception:
+                self.play_command_finished.emit(False)
+            else:
+                self.play_command_finished.emit(True)
 
-        self.run_background(task, refresh_after=True, fatal_errors=False)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_play_command(self, succeeded):
+        self.play_commands.popleft()
+        if self.play_commands:
+            self.send_play_command()
+            return
+        # Let Spotify catch up before normal polling resumes icon updates.
+        # On failure the next fresh poll can correct the display immediately.
+        self.play_sync_after = monotonic() + (2.0 if succeeded else 0.0)
 
     def next_song(self):
         if self.auth_failed:
